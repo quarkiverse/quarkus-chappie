@@ -27,10 +27,14 @@ public class ChappieHotReplacementSetup implements HotReplacementSetup {
 
     @Override
     public void close() {
+        ProcessHandle process = currentProcess;
+        if (process == null) {
+            return;
+        }
         try {
-            currentProcess.destroy();
+            process.destroy();
         } catch (Exception e) {
-            boolean destroyed = currentProcess.destroyForcibly();
+            boolean destroyed = process.destroyForcibly();
             if (!destroyed) {
                 throw new RuntimeException("Failed to destroy chappie process", e);
             }
