@@ -19,11 +19,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.SubmissionPublisher;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -295,17 +297,29 @@ public class ChappieServerManager {
         Map<String, String> chappieServerArguments = getChappieServerArguments();
         if (isRunning()) {
             Map<String, String> arguments = getCurrentProcessArguments();
-            if (containsSameKeyValue(arguments, chappieServerArguments)) {
+            Map<String, String> comparableArguments = chappieServerArguments != null
+                    ? new HashMap<>(chappieServerArguments)
+                    : null;
+            if (comparableArguments != null && arguments.containsKey(SERVER_PROPERTY_KEY_PORT)) {
+                // The port of the running server is not part of its configuration, it was dynamically assigned at
+                // start-up: compare the configuration against the running server's port
+                comparableArguments.put(SERVER_PROPERTY_KEY_PORT, arguments.get(SERVER_PROPERTY_KEY_PORT));
+            }
+            if (containsSameKeyValue(arguments, comparableArguments)) {
                 LOG.debug("Chappie Server is already running with the same configuration");
-                String chappieServerBase = "http://" + chappieServerArguments.get(SERVER_PROPERTY_KEY_HOST) + ":"
-                        + chappieServerArguments.get(SERVER_PROPERTY_KEY_PORT);
+                String chappieServerBase = "http://" + comparableArguments.get(SERVER_PROPERTY_KEY_HOST) + ":"
+                        + comparableArguments.get(SERVER_PROPERTY_KEY_PORT);
 
                 setAssistantBaseUrl(chappieServerBase);
+                if (!logStreaming) {
+                    startStreamingLog();
+                }
                 return arguments;
             } else {
                 LOG.debug("Chappie Server is already running with a different configuration, restarting...");
+                stop();
+                terminateProcess();
             }
-            stop();
         }
 
         try {
@@ -378,6 +392,32 @@ public class ChappieServerManager {
         if (isRunning()) {
             setAssistantBaseUrl(null);
             stopStreamingLog();
+        }
+    }
+
+    private void terminateProcess() {
+        ProcessHandle process = getProcess();
+        if (process == null) {
+            return;
+        }
+        try {
+            if (process.isAlive()) {
+                LOG.debug("Stopping the Chappie Server process");
+                process.destroy();
+                try {
+                    process.onExit().get(STOP_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                } catch (TimeoutException e) {
+                    LOG.debug("Chappie Server did not exit gracefully, forcing the termination");
+                    process.destroyForcibly();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    process.destroyForcibly();
+                } catch (ExecutionException e) {
+                    LOG.debugf(e, "Error while waiting for the Chappie Server process to exit");
+                }
+            }
+        } finally {
+            setProcess(null);
         }
     }
 
@@ -634,7 +674,12 @@ public class ChappieServerManager {
         if (baseUrl != null) {
             m.put("baseUrl", baseUrl);
         }
-        DevConsoleManager.invoke("chappie.setBaseUrl", m);
+        try {
+            DevConsoleManager.invoke("chappie.setBaseUrl", m);
+        } catch (RuntimeException e) {
+            // Best effort: the Dev UI may not have registered the action (e.g. while shutting down)
+            LOG.debugf(e, "Could not notify the Dev UI of the Chappie Server base URL change");
+        }
     }
 
     private String getDevMCPServerUrl() {
@@ -721,5 +766,6 @@ public class ChappieServerManager {
 
     private static final String SERVER_PROPERTY_KEY_HOST = "quarkus.http.host";
     private static final String SERVER_PROPERTY_KEY_PORT = "quarkus.http.port";
+    private static final long STOP_TIMEOUT_SECONDS = 5;
 
 }
