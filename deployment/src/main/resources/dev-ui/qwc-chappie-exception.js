@@ -258,6 +258,11 @@ export class QwcChappieException extends observeState(QwcHotReloadElement) {
     }
     
     _renderIDEButton(){
+        if(!this._lastException.stackTraceElement){
+            // Some exceptions carry no affected frame (see quarkus-chappie issue #123),
+            // in that case "View in IDE" has no target, so don't render the button.
+            return html``;
+        }
         return html`<qui-ide-link class="ide" title='Click to view where the exception occurred'
                         fileName='${this._lastException.stackTraceElement.className}'
                         lineNumber=${this._lastException.stackTraceElement.lineNumber}>${msg('View in IDE', { id: 'quarkus-chappie-view-in-ide' })}
